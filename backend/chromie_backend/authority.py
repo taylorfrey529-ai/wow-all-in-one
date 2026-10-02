@@ -130,5 +130,12 @@ class Authority:
                 raise ChromieError("LOCAL_RUNTIME_FILE_MISSING", "cannot seal a missing local runtime file", {"section": section, "path": str(path)})
             node[hash_key] = sha256_file(path)
         data["sealed"] = True
+
+        # Transactional seal: prove the candidate manifest before replacing local authority.
+        evidence = {
+            "wine": self.verify_wine(data),
+            "client": self.verify_client(data),
+            "server": self.verify_server(data),
+        }
         atomic_write_json(self.config.authority_path, data)
-        return self.verify_all()
+        return evidence
