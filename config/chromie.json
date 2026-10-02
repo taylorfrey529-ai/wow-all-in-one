@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "canonical_root": "/mnt/data/workspace/wow-private-server",
+  "api": {"host": "127.0.0.1", "port": 5290},
+  "ports": {"mariadb": 3306, "authserver": 3724, "worldserver": 8085},
+  "authority_manifest": "config/authority.json",
+  "state_file": "state/chromie-state.json",
+  "logs_dir": "logs",
+  "readiness_timeout_seconds": 60,
+  "client_window_timeout_seconds": 20
+}
