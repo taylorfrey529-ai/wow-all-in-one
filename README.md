@@ -58,6 +58,8 @@ The image set is built from already-validated authorities:
 
 The base image builder verifies every numbered archive volume and the complete logical TAR while streaming directly into `mksquashfs -tar`. It does not create a second 25 GB TAR.
 
+Each builder also emits a local `*.provenance.json` record that binds the configured trusted source SHA-256 to the resulting image SHA-256. Chromie# requires that provenance record before an image can be sealed or mounted. Generated image, checksum, and provenance files remain workbench-local and are not committed to Git.
+
 ## Control-plane contract
 
 Chromie# binds only to `127.0.0.1:5290`.
@@ -76,7 +78,9 @@ Primary API:
 - `POST /api/v1/client/preflight`
 - `POST /api/v1/client/launch`
 
-`/client/launch` remains the supported client launch path. It mounts/verifies the image stack, requires all local realm listeners, authenticates X11, initializes the external qemu32 Wine prefix when needed, reuses one healthy WoW session, rejects duplicate/inconsistent sessions, and launches the sealed build-12340 client through qemu32 Wine 11.18.
+`/client/launch` remains the supported client launch path. It mounts/verifies the image stack, requires the mounted Workbench to report MySQL/authserver/worldserver as managed and ready on ports 3306/3724/8085, authenticates X11, initializes the external qemu32 Wine prefix when needed, reuses one healthy WoW session, rejects duplicate/inconsistent sessions, and launches the sealed build-12340 client through qemu32 Wine 11.18.
+
+Mount reuse is accepted only when each SquashFS mount resolves back to its configured image and the OverlayFS lower/upper/work topology exactly matches authority. Critical executables and graphics libraries are declared immutable and may not be shadowed from the persistent upper layer. Image unmount is refused while any required realm listener or WoW process remains live.
 
 ## One-time image construction
 
@@ -127,5 +131,9 @@ Image creation requires `mksquashfs` with TAR import support. Runtime mounting r
 10. qemu32 Wine must report 11.18 and the Noble i386 graphics surface must be present.
 11. Wow.exe must remain build 12340 / 3.3.5a authority.
 12. Exactly one healthy WoW process/window is reused; duplicates are rejected.
+13. Image provenance must match both trusted source authority and image authority before sealing.
+14. Reused mounts must prove their actual SquashFS backing files and exact OverlayFS topology.
+15. Realm readiness requires managed Workbench status, not merely open ports.
+16. Runtime images cannot be unmounted while realm listeners or WoW processes are live.
 
 See `docs/V2_ARCHITECTURE.md` and `docs/MIGRATION_FROM_V1.md`.
