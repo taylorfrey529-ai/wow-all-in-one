@@ -1,6 +1,9 @@
 runtime/
 images/*.squashfs
 images/*.sqfs
+images/*.provenance.json
+images/*.squashfs.sha256
+images/*.sqfs.sha256
 mount/
 state/
 logs/
