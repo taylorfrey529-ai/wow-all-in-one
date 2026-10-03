@@ -1,8 +1,15 @@
 runtime/
+images/*.squashfs
+images/*.sqfs
+images/*.provenance.json
+images/*.squashfs.sha256
+images/*.sqfs.sha256
+mount/
 state/
 logs/
 backups/
 config/authority.json
+config/runtime-image.sha256
 config/mariadb-client.cnf
 config/*.secret
 config/*.credentials

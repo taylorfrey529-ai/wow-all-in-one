@@ -1,5 +1,6 @@
 from __future__ import annotations
 import copy
+import os
 from pathlib import Path
 from typing import Any
 from .config import Config
@@ -9,9 +10,7 @@ from .util import atomic_write_json, read_json, require_relative_under, run_chec
 HASH_KEYS = (
     ("wine", "launcher", "sha256"),
     ("client", "wow_exe", "sha256"),
-    ("mariadb", "daemon", "sha256"),
-    ("server", "authserver", "authserver_sha256"),
-    ("server", "worldserver", "worldserver_sha256"),
+    ("workspace", "server_script", "server_script_sha256"),
 )
 
 class Authority:
@@ -37,10 +36,10 @@ class Authority:
             raise ChromieError("AUTHORITY_NOT_SEALED", f"{section}.{hash_key} is not a sealed SHA-256", {"path": rel})
         path = self.resolve(rel, f"{section}.{path_key}")
         if not path.is_file():
-            raise ChromieError("LOCAL_RUNTIME_FILE_MISSING", "sealed local runtime file is missing; v2 will not rehydrate it", {"section": section, "path": str(path)})
+            raise ChromieError("MOUNTED_RUNTIME_FILE_MISSING", "critical file is missing from the mounted filesystem-image runtime", {"section": section, "path": str(path)})
         actual = sha256_file(path)
         if actual != expected:
-            raise ChromieError("AUTHORITY_HASH_MISMATCH", "local runtime file no longer matches its authority seal", {"section": section, "path": str(path), "expected": expected, "actual": actual})
+            raise ChromieError("AUTHORITY_HASH_MISMATCH", "mounted runtime file no longer matches its authority seal", {"section": section, "path": str(path), "expected": expected, "actual": actual})
         return {"path": str(path), "sha256": actual}
 
     @staticmethod
@@ -65,12 +64,29 @@ class Authority:
         wine = data["wine"]
         if wine.get("kind") != "qemu32-wine":
             raise ChromieError("WINE_KIND_MISMATCH", "authority must identify the validated qemu32 Wine runtime", {"kind": wine.get("kind")})
-        required = str(wine.get("required_version", "11.18"))
+        for key in ("wineserver", "qemu_i386", "loader"):
+            path = self.resolve(str(wine[key]), f"wine.{key}")
+            if not path.is_file():
+                raise ChromieError("QEMU32_RUNTIME_INCOMPLETE", "required qemu32 runtime file is missing", {"key": key, "path": str(path)})
+        rootfs = self.resolve(str(wine["rootfs"]), "wine.rootfs")
+        required = (
+            rootfs / "lib/ld-linux.so.2",
+            rootfs / "usr/lib/i386-linux-gnu/libEGL.so.1",
+            rootfs / "usr/lib/i386-linux-gnu/libGL.so.1",
+            rootfs / "usr/lib/i386-linux-gnu/libGLX.so.0",
+            rootfs / "usr/lib/i386-linux-gnu/dri/swrast_dri.so",
+            rootfs / "usr/share/glvnd/egl_vendor.d/50_mesa.json",
+        )
+        missing = [str(path) for path in required if not path.exists()]
+        if missing:
+            raise ChromieError("QEMU32_GRAPHICS_INCOMPLETE", "required Noble i386 graphics surface is missing", {"missing": missing})
+
+        required_version = str(wine.get("required_version", "11.18"))
         result = run_checked([evidence["path"], "--version"], timeout=15)
         combined = (result.stdout + "\n" + result.stderr).strip()
-        if result.returncode != 0 or required not in combined:
-            raise ChromieError("WINE_VERSION_MISMATCH", "sealed Wine launcher did not report the required version", {"required": required, "output": combined[-500:], "returncode": result.returncode})
-        evidence.update({"kind": wine["kind"], "version": required, "probe": combined})
+        if result.returncode != 0 or required_version not in combined:
+            raise ChromieError("WINE_VERSION_MISMATCH", "sealed qemu32 Wine launcher did not report the required version", {"required": required_version, "output": combined[-500:]})
+        evidence.update({"kind": wine["kind"], "version": required_version, "probe": combined})
         return evidence
 
     def verify_client(self, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -81,10 +97,10 @@ class Authority:
         build = str(client.get("required_build", 12340))
         version = str(client.get("required_version", "3.3.5"))
         if not self._binary_contains(wow, build) or not self._binary_contains(wow, version):
-            raise ChromieError("WOW_BUILD_AUTHORITY_FAILED", "sealed Wow.exe does not contain the required build/version evidence", {"required_build": build, "required_version": version, "path": str(wow)})
+            raise ChromieError("WOW_BUILD_AUTHORITY_FAILED", "sealed Wow.exe does not contain the required build/version evidence", {"required_build": build, "required_version": version})
         realmlist = self.resolve(str(client["realmlist"]), "client.realmlist")
         if not realmlist.is_file():
-            raise ChromieError("REALMLIST_MISSING", "local ChromieCraft realmlist is missing", {"path": str(realmlist)})
+            raise ChromieError("REALMLIST_MISSING", "ChromieCraft realmlist is missing", {"path": str(realmlist)})
         realm_host = str(client.get("realm_host", "127.0.0.1"))
         text = realmlist.read_text(encoding="utf-8", errors="replace").lower()
         if f"set realmlist {realm_host}".lower() not in text:
@@ -94,22 +110,10 @@ class Authority:
 
     def verify_server(self, data: dict[str, Any] | None = None) -> dict[str, Any]:
         data = data or self.load()
-        evidence: dict[str, Any] = {}
-        for section, path_key, hash_key in HASH_KEYS[2:]:
-            evidence[f"{section}.{path_key}"] = self._hash_gate(data, section, path_key, hash_key)
-        server = data["server"]
-        for key in ("authserver_config", "worldserver_config"):
-            path = self.resolve(str(server[key]), f"server.{key}")
-            if not path.is_file():
-                raise ChromieError("SERVER_CONFIG_MISSING", "required server configuration is missing", {"key": key, "path": str(path)})
-            evidence[f"server.{key}"] = str(path)
-        datadir = self.resolve(str(data["mariadb"]["datadir"]), "mariadb.datadir")
-        if not datadir.is_dir():
-            raise ChromieError("MARIADB_STATE_MISSING", "persistent MariaDB datadir is missing; v2 will not initialize or rehydrate it implicitly", {"path": str(datadir)})
-        defaults_file = self.resolve(str(data["mariadb"]["defaults_file"]), "mariadb.defaults_file")
-        if not defaults_file.is_file():
-            raise ChromieError("MARIADB_CONFIG_MISSING", "MariaDB defaults file is missing", {"path": str(defaults_file)})
-        evidence["mariadb.datadir"] = str(datadir)
+        evidence = self._hash_gate(data, "workspace", "server_script", "server_script_sha256")
+        path = Path(evidence["path"])
+        if not os.access(path, os.X_OK):
+            raise ChromieError("SERVER_SCRIPT_NOT_EXECUTABLE", "mounted server.sh is not executable", {"path": str(path)})
         return evidence
 
     def verify_all(self) -> dict[str, Any]:
@@ -127,15 +131,9 @@ class Authority:
                 raise ChromieError("AUTHORITY_PATH_MISSING", f"{section}.{path_key} is not configured")
             path = self.resolve(rel, f"{section}.{path_key}")
             if not path.is_file():
-                raise ChromieError("LOCAL_RUNTIME_FILE_MISSING", "cannot seal a missing local runtime file", {"section": section, "path": str(path)})
+                raise ChromieError("MOUNTED_RUNTIME_FILE_MISSING", "cannot seal a missing mounted runtime file", {"section": section, "path": str(path)})
             node[hash_key] = sha256_file(path)
         data["sealed"] = True
-
-        # Transactional seal: prove the candidate manifest before replacing local authority.
-        evidence = {
-            "wine": self.verify_wine(data),
-            "client": self.verify_client(data),
-            "server": self.verify_server(data),
-        }
+        evidence = {"wine": self.verify_wine(data), "client": self.verify_client(data), "server": self.verify_server(data)}
         atomic_write_json(self.config.authority_path, data)
         return evidence

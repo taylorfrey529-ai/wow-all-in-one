@@ -9,7 +9,7 @@ from .errors import ChromieError
 from .runtime import Runtime
 
 class ApiHandler(BaseHTTPRequestHandler):
-    server_version = "ChromieSharp/2.0"
+    server_version = "ChromieSharp/2.1"
 
     @property
     def runtime(self) -> Runtime:
@@ -42,12 +42,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._dispatch("health", lambda: {"chromie": "ready", "bind": "127.0.0.1:5290"})
         elif self.path == "/api/v1/status":
             self._dispatch("status", self.runtime.status)
+        elif self.path == "/api/v1/image/status":
+            self._dispatch("image.status", self.runtime.image.status)
         else:
             self._send(404, {"success": False, "error": {"code": "NOT_FOUND", "message": self.path}})
 
     def do_POST(self) -> None:
         routes: dict[str, tuple[str, Callable[[], Any]]] = {
-            "/api/v1/authority/verify": ("authority.verify", self.runtime.authority.verify_all),
+            "/api/v1/image/seal": ("image.seal", self.runtime.image.seal_images),
+            "/api/v1/image/mount": ("image.mount", self.runtime.image.prepare),
+            "/api/v1/image/unmount": ("image.unmount", self.runtime.unmount_image),
+            "/api/v1/authority/verify": ("authority.verify", self.runtime.verify),
             "/api/v1/server/start": ("server.start", self.runtime.server.start),
             "/api/v1/server/stop": ("server.stop", self.runtime.server.stop),
             "/api/v1/client/preflight": ("client.preflight", self.runtime.client.preflight),
