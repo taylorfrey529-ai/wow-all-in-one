@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def sha256_file(path: Path) -> str:
@@ -21,8 +22,36 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def write_text_fsync(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def run(argv: list[str]) -> None:
     subprocess.run(argv, check=True)
+
+
+def validate_archive_paths(archive: Path) -> None:
+    result = subprocess.run(
+        ["tar", "--zstd", "-tf", str(archive)],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit(
+            "cannot list overlay archive: " + result.stderr[-2000:]
+        )
+    for raw in result.stdout.splitlines():
+        normalized = raw[2:] if raw.startswith("./") else raw
+        if not normalized:
+            continue
+        path = PurePosixPath(normalized)
+        if path.is_absolute() or ".." in path.parts:
+            raise SystemExit(f"unsafe archive member path: {raw}")
 
 
 def main() -> int:
@@ -42,14 +71,26 @@ def main() -> int:
     args = parser.parse_args()
 
     archive = args.archive.resolve()
-    output = args.output.resolve()
-    expected = args.expected_sha256.lower()
+    if not archive.is_file():
+        raise SystemExit(f"source archive is missing: {archive}")
 
+    output = args.output.resolve()
+    provenance = output.with_name(output.stem + ".provenance.json")
+    checksum = output.with_suffix(output.suffix + ".sha256")
+    for path in (output, provenance, checksum):
+        if path.exists():
+            raise SystemExit(f"refusing existing output artifact: {path}")
+
+    expected = args.expected_sha256.lower()
+    if len(expected) != 64 or any(
+        ch not in "0123456789abcdef" for ch in expected
+    ):
+        raise SystemExit("expected source SHA-256 is malformed")
     actual = sha256_file(archive)
     if actual != expected:
         raise SystemExit(f"source SHA-256 mismatch: {actual} != {expected}")
-    if output.exists():
-        raise SystemExit(f"refusing existing output: {output}")
+
+    validate_archive_paths(archive)
 
     mksquashfs = shutil.which(args.mksquashfs)
     if mksquashfs is None:
@@ -57,11 +98,19 @@ def main() -> int:
 
     output.parent.mkdir(parents=True, exist_ok=True)
     temp_output = output.with_name(f".{output.name}.building-{os.getpid()}")
-    try:
-        temp_output.unlink()
-    except FileNotFoundError:
-        pass
+    temp_provenance = provenance.with_name(
+        f".{provenance.name}.building-{os.getpid()}"
+    )
+    temp_checksum = checksum.with_name(
+        f".{checksum.name}.building-{os.getpid()}"
+    )
+    for path in (temp_output, temp_provenance, temp_checksum):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
+    committed = False
     try:
         with tempfile.TemporaryDirectory(prefix="chromie-image-") as tmp:
             tmpdir = Path(tmp)
@@ -87,6 +136,13 @@ def main() -> int:
                     destination = root / "runtime" / name
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(source), str(destination))
+
+                if not (root / "runtime/qemu-wine32-bin/wine").is_file():
+                    raise SystemExit("qemu32 image is missing Wine launcher")
+                if not (root / "runtime/qemu-wine32-bin/wineserver").is_file():
+                    raise SystemExit("qemu32 image is missing wineserver")
+                if not (root / "runtime/qemu-i386-static").is_file():
+                    raise SystemExit("qemu32 image is missing qemu-i386-static")
             else:
                 target = root / "runtime" / "wine32-qemu-rootfs"
                 target.mkdir(parents=True, exist_ok=True)
@@ -102,33 +158,72 @@ def main() -> int:
                             f"graphics overlay missing required path: {required}"
                         )
 
-            run([
-                mksquashfs,
-                str(tmpdir / "image-root"),
-                str(temp_output),
-                "-comp",
-                args.compressor,
-                "-b",
-                "1M",
-                "-no-progress",
-            ])
+            run(
+                [
+                    mksquashfs,
+                    str(tmpdir / "image-root"),
+                    str(temp_output),
+                    "-comp",
+                    args.compressor,
+                    "-b",
+                    "1M",
+                    "-no-progress",
+                ]
+            )
 
         digest = sha256_file(temp_output)
-        os.replace(temp_output, output)
-        output.with_suffix(output.suffix + ".sha256").write_text(
-            f"{digest}  {output.name}\n",
-            encoding="utf-8",
+        image_bytes = temp_output.stat().st_size
+        provenance_payload = {
+            "schema_version": 1,
+            "image_format": "squashfs",
+            "layer_kind": args.mode,
+            "source_kind": "tar.zst",
+            "source_name": archive.name,
+            "source_bytes": archive.stat().st_size,
+            "source_sha256": actual,
+            "image_sha256": digest,
+            "image_bytes": image_bytes,
+            "compressor": args.compressor,
+        }
+        write_text_fsync(
+            temp_provenance,
+            json.dumps(provenance_payload, indent=2, sort_keys=True) + "\n",
         )
+        write_text_fsync(
+            temp_checksum,
+            f"{digest}  {output.name}\n",
+        )
+
+        promoted: list[Path] = []
+        try:
+            os.replace(temp_output, output)
+            promoted.append(output)
+            os.replace(temp_provenance, provenance)
+            promoted.append(provenance)
+            os.replace(temp_checksum, checksum)
+            promoted.append(checksum)
+        except BaseException:
+            for path in reversed(promoted):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+        committed = True
+
         print(f"source_sha256={actual}")
         print(f"image_sha256={digest}")
-        print(f"image_bytes={output.stat().st_size}")
+        print(f"image_bytes={image_bytes}")
+        print(f"provenance={provenance}")
         print(f"output={output}")
         return 0
     except BaseException:
-        try:
-            temp_output.unlink()
-        except FileNotFoundError:
-            pass
+        if not committed:
+            for path in (temp_output, temp_provenance, temp_checksum):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
         raise
 
 
