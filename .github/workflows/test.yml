@@ -93,3 +93,19 @@ jobs:
           assert provenance["source_kind"] == "numbered-tar"
           print("image_builder_authority_chain=PASS")
           PY
+
+      - name: Export verified SquashFS tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/chromie-squashfs-tools
+          cp "$(command -v mksquashfs)" /tmp/chromie-squashfs-tools/
+          cp "$(command -v unsquashfs)" /tmp/chromie-squashfs-tools/
+          sha256sum /tmp/chromie-squashfs-tools/* > /tmp/chromie-squashfs-tools/SHA256SUMS
+          ldd "$(command -v mksquashfs)" > /tmp/chromie-squashfs-tools/mksquashfs.ldd.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chromie-squashfs-tools-amd64
+          path: /tmp/chromie-squashfs-tools
+          if-no-files-found: error
+          compression-level: 0
