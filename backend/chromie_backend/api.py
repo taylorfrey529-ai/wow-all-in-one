@@ -51,7 +51,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         routes: dict[str, tuple[str, Callable[[], Any]]] = {
             "/api/v1/image/seal": ("image.seal", self.runtime.image.seal_images),
             "/api/v1/image/mount": ("image.mount", self.runtime.image.prepare),
-            "/api/v1/image/unmount": ("image.unmount", self.runtime.image.unmount),
+            "/api/v1/image/unmount": ("image.unmount", self.runtime.unmount_image),
             "/api/v1/authority/verify": ("authority.verify", self.runtime.verify),
             "/api/v1/server/start": ("server.start", self.runtime.server.start),
             "/api/v1/server/stop": ("server.stop", self.runtime.server.stop),
