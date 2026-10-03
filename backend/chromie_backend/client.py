@@ -101,13 +101,8 @@ class ClientService:
 
     def preflight(self) -> dict[str, Any]:
         image = self.image.prepare()
-        readiness = self.server.readiness()
-        if not readiness["realm_ready"]:
-            raise ChromieError(
-                "REALM_NOT_READY",
-                "MariaDB, authserver, and worldserver must all be ready before client launch",
-                readiness,
-            )
+        realm = self.server.assert_ready()
+        readiness = realm["readiness"]
 
         authority = self.authority.verify_all()
         session = self.display.detect()
@@ -128,7 +123,7 @@ class ClientService:
 
         return {
             "image": image,
-            "realm": readiness,
+            "realm": realm,
             "authority": authority,
             "display": {
                 "display": session.display,
