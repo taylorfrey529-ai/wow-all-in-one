@@ -19,3 +19,77 @@ jobs:
       - run: pytest -q
       - run: python -m compileall -q backend
       - run: python -m py_compile scripts/build_runtime_image.py scripts/build_overlay_image.py
+
+  image-builder-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools zstd
+          mksquashfs -version
+          unsquashfs -version
+      - name: Prove split TAR to SquashFS authority chain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/chromie-image-smoke
+          mkdir -p /tmp/chromie-image-smoke/source/wow-private-server/client/ChromieCraft_3.3.5a
+          mkdir -p /tmp/chromie-image-smoke/parts
+          printf 'build 12340 3.3.5 smoke\n' > /tmp/chromie-image-smoke/source/wow-private-server/client/ChromieCraft_3.3.5a/Wow.exe
+          printf '#!/bin/sh\necho smoke\n' > /tmp/chromie-image-smoke/source/wow-private-server/server.sh
+          chmod +x /tmp/chromie-image-smoke/source/wow-private-server/server.sh
+          tar -C /tmp/chromie-image-smoke/source -cf /tmp/chromie-image-smoke/runtime.tar wow-private-server
+          split -b 4096 -d -a 3 /tmp/chromie-image-smoke/runtime.tar /tmp/chromie-image-smoke/parts/runtime.tar.part.
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+
+          root = Path("/tmp/chromie-image-smoke")
+          logical = root / "runtime.tar"
+          parts_dir = root / "parts"
+
+          def sha(path):
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for block in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(block)
+              return h.hexdigest()
+
+          parts = []
+          for index, path in enumerate(sorted(parts_dir.glob("runtime.tar.part.*"))):
+              parts.append({
+                  "index": index,
+                  "name": path.name,
+                  "size": path.stat().st_size,
+                  "sha256": sha(path),
+              })
+
+          manifest = {
+              "schema_version": 1,
+              "logical_name": logical.name,
+              "logical_size": logical.stat().st_size,
+              "logical_sha256": sha(logical),
+              "parts": parts,
+          }
+          (root / "parts.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          python scripts/build_runtime_image.py             /tmp/chromie-image-smoke/parts.json             --parts-dir /tmp/chromie-image-smoke/parts             --output /tmp/chromie-image-smoke/workbench-base.squashfs             --wait-seconds 2
+          unsquashfs -cat /tmp/chromie-image-smoke/workbench-base.squashfs wow-private-server/client/ChromieCraft_3.3.5a/Wow.exe | grep -F 'build 12340 3.3.5 smoke'
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root = Path("/tmp/chromie-image-smoke")
+          image = root / "workbench-base.squashfs"
+          provenance = json.loads((root / "workbench-base.provenance.json").read_text())
+          digest = hashlib.sha256(image.read_bytes()).hexdigest()
+          assert provenance["image_format"] == "squashfs"
+          assert provenance["layer_kind"] == "base"
+          assert provenance["image_sha256"] == digest
+          assert provenance["source_kind"] == "numbered-tar"
+          print("image_builder_authority_chain=PASS")
+          PY
