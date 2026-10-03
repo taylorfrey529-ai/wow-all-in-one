@@ -83,9 +83,9 @@ def wait_for_part(parts_dir: Path, part: dict, wait_seconds: float) -> Path:
 def copy_verified_part(
     path: Path,
     part: dict,
-    sink: BinaryIO,
+    sink: BinaryIO | None,
     whole: "hashlib._Hash",
-) -> int:
+) -> tuple[int, bool]:
     expected = str(part["sha256"]).lower()
     if len(expected) != 64 or any(ch not in "0123456789abcdef" for ch in expected):
         fail(f"{part['name']}: malformed manifest SHA-256")
@@ -106,15 +106,35 @@ def copy_verified_part(
     if actual != expected:
         fail(f"{part['name']}: SHA-256 mismatch {actual} != {expected}")
 
+    stream_open = sink is not None
     with path.open("rb") as fh:
         while True:
             block = fh.read(4 * 1024 * 1024)
             if not block:
                 break
-            sink.write(block)
+
+            # Source authority always includes every logical TAR byte, including
+            # legal trailing TAR padding after the end-of-archive records.
             whole.update(block)
-    sink.flush()
-    return count
+
+            if sink is not None:
+                try:
+                    sink.write(block)
+                except BrokenPipeError:
+                    # mksquashfs -tar is allowed to stop reading after the TAR
+                    # end-of-archive records. Continue verifying the exact
+                    # source byte stream and require a successful child exit
+                    # before promoting the image.
+                    sink = None
+                    stream_open = False
+
+    if sink is not None:
+        try:
+            sink.flush()
+        except BrokenPipeError:
+            stream_open = False
+
+    return count, stream_open
 
 
 def main() -> int:
@@ -201,18 +221,40 @@ def main() -> int:
     total = 0
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
+    stream_open = True
     committed = False
 
     try:
         for part in parts:
             path = wait_for_part(parts_dir, part, args.wait_seconds)
-            total += copy_verified_part(path, part, proc.stdin, whole)
+            count, stream_open = copy_verified_part(
+                path,
+                part,
+                proc.stdin if stream_open else None,
+                whole,
+            )
+            total += count
             print(
                 f"part={int(part['index']):03d} verified bytes={total}",
                 flush=True,
             )
 
-        proc.stdin.close()
+            if not stream_open:
+                rc = proc.poll()
+                if rc is not None and rc != 0:
+                    fail(f"mksquashfs failed with exit code {rc}")
+
+        if stream_open:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                stream_open = False
+        else:
+            try:
+                proc.stdin.close()
+            except (BrokenPipeError, ValueError):
+                pass
+
         rc = proc.wait()
         if rc != 0:
             fail(f"mksquashfs failed with exit code {rc}")
