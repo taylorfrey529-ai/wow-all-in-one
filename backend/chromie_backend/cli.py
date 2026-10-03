@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "image-mount":
             emit(runtime.image.prepare())
         elif args.command == "image-unmount":
-            emit(runtime.image.unmount())
+            emit(runtime.unmount_image())
         elif args.command == "seal-authority":
             runtime.image.prepare()
             emit(runtime.authority.seal())
