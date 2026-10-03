@@ -28,7 +28,7 @@ class RuntimeImageService:
     def __init__(self, config: Config, authority: Authority):
         self.config = config
         self.authority = authority
-        self._verified: dict[str, tuple[tuple[int, int, int, int], str]] = {}
+        self._verified: dict[str, tuple[tuple[int, int, int, int, int], str]] = {}
 
     @staticmethod
     def _valid_sha256(value: str) -> bool:
@@ -363,7 +363,13 @@ class RuntimeImageService:
                     {"layer": name, "path": str(image)},
                 )
             stat = image.stat()
-            identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+            identity = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            )
             cached = self._verified.get(name)
             if cached and cached == (identity, expected):
                 actual = expected
