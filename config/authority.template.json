@@ -1,36 +1,45 @@
 {
   "schema_version": 2,
   "sealed": false,
+  "runtime_image": {
+    "format": "squashfs",
+    "image": "images/wow-runtime.squashfs",
+    "sha256": "",
+    "lower_mount": "mount/image",
+    "merged_mount": "mount/runtime",
+    "upperdir": "state/runtime-overlay/upper",
+    "workdir": "state/runtime-overlay/work"
+  },
   "wine": {
     "kind": "qemu32-wine",
-    "launcher": "runtime/wine/qemu32-wine-11.18/bin/wine",
+    "launcher": "mount/runtime/wow-private-server/runtime/wine/qemu32-wine-11.18/bin/wine",
     "sha256": "",
     "required_version": "11.18",
     "prefix": "state/wine-prefix"
   },
   "client": {
-    "wow_exe": "runtime/client/ChromieCraft_3.3.5a/Wow.exe",
+    "wow_exe": "mount/runtime/wow-private-server/client/ChromieCraft_3.3.5a/Wow.exe",
     "sha256": "",
     "required_build": 12340,
     "required_version": "3.3.5",
     "window_title": "World of Warcraft",
-    "realmlist": "runtime/client/ChromieCraft_3.3.5a/Data/enUS/realmlist.wtf",
+    "realmlist": "mount/runtime/wow-private-server/client/ChromieCraft_3.3.5a/Data/enUS/realmlist.wtf",
     "realm_host": "127.0.0.1"
   },
   "mariadb": {
-    "daemon": "runtime/mariadb/bin/mariadbd",
+    "daemon": "mount/runtime/wow-private-server/runtime/mariadb/bin/mariadbd",
     "sha256": "",
     "defaults_file": "config/mariadb.cnf",
     "datadir": "state/mariadb"
   },
   "server": {
-    "authserver": "runtime/server/bin/authserver",
+    "authserver": "mount/runtime/wow-private-server/runtime/server/bin/authserver",
     "authserver_sha256": "",
     "authserver_config": "config/authserver.conf",
-    "worldserver": "runtime/server/bin/worldserver",
+    "worldserver": "mount/runtime/wow-private-server/runtime/server/bin/worldserver",
     "worldserver_sha256": "",
     "worldserver_config": "config/worldserver.conf",
-    "working_directory": "runtime/server"
+    "working_directory": "mount/runtime/wow-private-server/runtime/server"
   },
   "display": {"xauthority_candidates": ["state/x11/Xauthority"]}
 }
