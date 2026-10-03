@@ -8,7 +8,7 @@ from typing import Any
 from .authority import Authority
 from .config import Config
 from .errors import ChromieError
-from .util import atomic_write_json, run_checked, sha256_file
+from .util import atomic_write_json, read_json, run_checked, sha256_file
 
 CAP_SYS_ADMIN = 21
 
@@ -83,6 +83,72 @@ class RuntimeImageService:
             str(layer["mount"]), f"runtime_images.layers.{name}.mount"
         )
         return image, mount
+
+    def _provenance_path(self, layer: dict[str, Any]) -> Path:
+        name = str(layer["name"])
+        raw = str(layer.get("provenance", ""))
+        if not raw:
+            raise ChromieError(
+                "RUNTIME_IMAGE_PROVENANCE_MISSING",
+                "runtime image layer has no provenance file configured",
+                {"layer": name},
+            )
+        return self.authority.resolve(
+            raw, f"runtime_images.layers.{name}.provenance"
+        )
+
+    def _verify_provenance(
+        self, layer: dict[str, Any], image_sha256: str
+    ) -> dict[str, Any]:
+        name = str(layer["name"])
+        source_expected = str(layer.get("source_sha256", "")).lower()
+        if not self._valid_sha256(source_expected):
+            raise ChromieError(
+                "RUNTIME_IMAGE_SOURCE_AUTHORITY_INVALID",
+                "runtime image layer source SHA-256 is missing or malformed",
+                {"layer": name, "value": source_expected},
+            )
+
+        provenance_path = self._provenance_path(layer)
+        provenance = read_json(provenance_path)
+        if provenance.get("schema_version") != 1:
+            raise ChromieError(
+                "RUNTIME_IMAGE_PROVENANCE_INVALID",
+                "runtime image provenance schema is unsupported",
+                {"layer": name, "path": str(provenance_path)},
+            )
+
+        expected = {
+            "image_format": "squashfs",
+            "layer_kind": name,
+            "source_sha256": source_expected,
+            "image_sha256": image_sha256,
+        }
+        mismatches = {
+            key: {"expected": value, "actual": provenance.get(key)}
+            for key, value in expected.items()
+            if provenance.get(key) != value
+        }
+        if mismatches:
+            raise ChromieError(
+                "RUNTIME_IMAGE_PROVENANCE_MISMATCH",
+                "runtime image provenance does not match configured source/image authority",
+                {
+                    "layer": name,
+                    "path": str(provenance_path),
+                    "mismatches": mismatches,
+                },
+            )
+
+        return {
+            "path": str(provenance_path),
+            "source_sha256": source_expected,
+            "source_kind": provenance.get("source_kind"),
+            "source_name": provenance.get("source_name"),
+            "source_bytes": provenance.get("source_bytes"),
+            "image_sha256": image_sha256,
+            "image_bytes": provenance.get("image_bytes"),
+        }
 
     @staticmethod
     def has_cap_sys_admin(status_text: str | None = None) -> bool:
@@ -315,6 +381,7 @@ class RuntimeImageService:
                         },
                     )
                 self._verified[name] = (identity, actual)
+            provenance = self._verify_provenance(layer, actual)
             evidence.append(
                 {
                     "name": name,
@@ -322,6 +389,7 @@ class RuntimeImageService:
                     "size": stat.st_size,
                     "sha256": actual,
                     "source_sha256": layer.get("source_sha256"),
+                    "provenance": provenance,
                 }
             )
         return {"layers": evidence}
@@ -341,6 +409,7 @@ class RuntimeImageService:
                     {"layer": name, "path": str(image)},
                 )
             actual = sha256_file(image)
+            provenance = self._verify_provenance(layer, actual)
             expected = str(layer.get("sha256", "")).lower()
             if expected:
                 if not self._valid_sha256(expected):
@@ -364,7 +433,13 @@ class RuntimeImageService:
                 layer["sha256"] = actual
                 changed = True
             evidence.append(
-                {"name": name, "path": str(image), "size": image.stat().st_size, "sha256": actual}
+                {
+                    "name": name,
+                    "path": str(image),
+                    "size": image.stat().st_size,
+                    "sha256": actual,
+                    "provenance": provenance,
+                }
             )
 
         if changed:
