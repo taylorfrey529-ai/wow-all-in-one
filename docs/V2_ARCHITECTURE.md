@@ -1,83 +1,152 @@
-# Chromie# v2 architecture
+# Chromie# v2 filesystem-image architecture
 
-## Architectural correction
+## Correction
 
-V1 treated the workbench as recoverable state and allowed the runtime to disappear between executions. That made a historical archive or successful transfer look too much like live process authority.
+V1 treated the Workbench as recoverable state. The first v2 correction made the Workbench local, but still assumed the heavy runtime would remain extracted.
 
-V2 uses the opposite model:
+The filesystem-image revision makes the storage model explicit:
 
-> The workbench itself is persistent authority. Recovery is an explicit maintenance operation outside the normal launch path.
+> Runtime bytes are immutable local filesystem images. Mutable runtime state is an OverlayFS upper layer. Mounting is a verified Chromie# operation, not recovery.
 
-There is no automatic rehydration path in v2.
+No normal launch path rehydrates or extracts the runtime.
 
 ## Authority layers
 
-1. **Canonical root authority**
-   - Exact root: `/mnt/data/workspace/wow-private-server`.
-   - `config/chromie.json` must name that same root.
-   - Paths in the authority manifest are root-confined.
-2. **Byte authority**
-   - `config/authority.json` seals local executables by SHA-256.
-   - Wine, Wow.exe, mariadbd, authserver, and worldserver must match their seals.
-3. **Runtime authority**
-   - Live ports/processes determine realm readiness.
-   - Live X11 authentication determines display readiness.
-   - Live process/window count determines client state.
-   - `state/chromie-state.json` is bookkeeping, never proof.
-4. **Control-plane authority**
-   - Chromie# binds only `127.0.0.1:5290`.
-   - Client launch is exposed only through `POST /api/v1/client/launch`.
-   - No direct Wow.exe launch helper is provided.
+### 1. Canonical-root authority
 
-## Workbench-local layout
+The operator/control root is exactly:
 
 ```text
-wow-private-server/
-  backend/chromie_backend/
-  scripts/chromie
-  config/
-    chromie.json
-    authority.template.json
-    authority.json            # LOCAL, gitignored
-    mariadb.cnf               # LOCAL
-    authserver.conf            # LOCAL
-    worldserver.conf           # LOCAL
-  runtime/                    # LOCAL executable assets
-    mariadb/
-    server/
-    wine/
-    client/
-  state/                      # LOCAL mutable state
-    mariadb/
-    wine-prefix/
-    x11/
-    chromie-state.json
-  logs/
-  backups/
+/mnt/data/workspace/wow-private-server
 ```
 
-## Launch state machine
+All image, mount, state, config, and log paths are root-confined.
+
+### 2. Filesystem-image authority
+
+Three immutable SquashFS layers are sealed independently:
+
+1. `workbench-base.squashfs`
+   - source logical TAR SHA-256: `af52b4bd079439f3c99253a9c22ce2377f2055c1c08ae68abc22dc165499aa05`
+2. `qemu32-wine1118.squashfs`
+   - source TAR.ZST SHA-256: `123407bd54f8d66cfcac0c687936a4a472d8a19ba8921f9d3fef9ff396e7cb8d`
+3. `qemu32-noble-i386-graphics.squashfs`
+   - source TAR.ZST SHA-256: `4782683ddcc0e86413041cc2ba79f319a577b061d9bd496f0b812dd5a369efca`
+
+Every image receives its own image SHA-256 in local `config/authority.json`.
+
+### 3. Layer precedence
+
+Each image is mounted read-only. OverlayFS presents:
+
+```text
+graphics : qemu32 : base
+```
+
+from highest to lowest precedence.
+
+The qemu32 layer contributes exactly the paths promoted by the validated qemu32 installer:
+
+- `runtime/qemu-i386-static`
+- `runtime/qemu-wine32-bin`
+- `runtime/wine-11.18-staging-x86-qemu`
+- `runtime/wine32-qemu-rootfs`
+
+The graphics layer overlays its rootfs-relative `usr/` payload at:
+
+```text
+runtime/wine32-qemu-rootfs/
+```
+
+This reproduces the passing qemu32 + graphics topology without modifying the base image.
+
+### 4. Writable authority
+
+```text
+state/runtime-overlay/upper
+state/runtime-overlay/work
+state/wine-prefix
+state/x11
+```
+
+are ordinary persistent local directories.
+
+Workbench writes that target the mounted tree land in `state/runtime-overlay/upper`. The Wine prefix is deliberately external and separately persistent.
+
+### 5. Critical-file authority
+
+After the images are mounted, Chromie# also seals/validates critical files through the merged view:
+
+- qemu32 Wine launcher,
+- build-12340 `Wow.exe`,
+- Workbench `server.sh`.
+
+This catches an upper-layer override of a critical executable even when the immutable image hashes still pass.
+
+## Image construction
+
+### Base image
+
+`scripts/build_runtime_image.py` consumes the numbered TAR volumes in manifest order.
+
+For every volume it requires:
+
+- one unambiguous local file,
+- exact manifest size,
+- exact per-part SHA-256.
+
+It streams verified bytes directly to `mksquashfs -tar`, simultaneously computing the whole logical TAR SHA-256 and byte count. A temporary image is promoted only if the complete logical size/hash match the manifest.
+
+No second 25 GB TAR is created.
+
+### qemu32 / graphics images
+
+`scripts/build_overlay_image.py` verifies each source archive SHA-256 before extraction into a temporary staging directory. Only the approved qemu32 promotion paths are copied into the qemu32 image. The graphics archive is rooted underneath `runtime/wine32-qemu-rootfs`.
+
+Partial images are never promoted.
+
+## Mount state machine
 
 ```text
 canonical root
-  -> authority sealed
-  -> server bytes/config/DB state verified
-  -> 3306 + 3724 + 8085 live
-  -> Wine 11.18 seal/version verified
-  -> Wow.exe seal + 3.3.5/build-12340 evidence verified
-  -> realmlist points to 127.0.0.1
-  -> authenticated X11 display selected
-       prefer :88 only if it passes
-       require MIT-MAGIC-COOKIE-1
-       require xdpyinfo success
-  -> existing session probe
-       exactly 1 process + 1 window => reuse
-       duplicates/inconsistency => fail
-       none => launch through Chromie#
-  -> exactly 1 Wow.exe + 1 visible World of Warcraft window
-  -> client_session = running
+  -> authority.json describes all three layers
+  -> every image exists and matches image SHA-256
+  -> CAP_SYS_ADMIN available
+  -> base SquashFS mounted read-only
+  -> qemu32 SquashFS mounted read-only
+  -> graphics SquashFS mounted read-only
+  -> persistent OverlayFS mounted graphics:qemu32:base
+  -> critical merged files match authority
+  -> server preflight
+  -> 3306 + 3724 + 8085 ready
+  -> qemu32 Wine 11.18 + graphics surface verified
+  -> Wow.exe build 12340 / 3.3.5 verified
+  -> authenticated X11 selected
+  -> existing WoW process/window reconciled
+  -> launch through Chromie# only if none exists
 ```
+
+## Mount capability is a gate
+
+Filesystem images are not silently unpacked when mounting is unavailable. The runtime must provide:
+
+- SquashFS filesystem support,
+- OverlayFS filesystem support,
+- `mount` and `umount`,
+- `CAP_SYS_ADMIN`.
+
+If these are unavailable, Chromie# reports `MOUNT_CAPABILITY_MISSING` (or the precise mount failure) and stops.
 
 ## Failure discipline
 
-Every missing local runtime component is terminal for that operation. V2 does not download a substitute, switch Wine versions, unpack an archived runtime, select an unauthenticated display, create an X server to mask a missing session, use a different WoW client, or bypass Chromie#.
+V2 filesystem-image mode does not:
+
+- reconstruct the 25 GB TAR during normal startup,
+- extract images as a fallback,
+- download a replacement runtime,
+- switch Wine versions,
+- omit the validated graphics correction,
+- select an unauthenticated X11 display,
+- create a substitute X server,
+- launch Wow.exe outside Chromie#,
+- treat historical proof as current mount/process proof.
