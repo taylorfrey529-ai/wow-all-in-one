@@ -26,18 +26,25 @@ def run(argv: list[str]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build immutable qemu32 or graphics SquashFS correction layer.")
+    parser = argparse.ArgumentParser(
+        description="Build immutable qemu32 or graphics SquashFS correction layer."
+    )
     parser.add_argument("archive", type=Path)
     parser.add_argument("--mode", required=True, choices=("qemu32", "graphics"))
     parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--mksquashfs", default="mksquashfs")
-    parser.add_argument("--compressor", default="gzip", choices=("gzip", "zstd", "xz", "lz4", "lzo"))
+    parser.add_argument(
+        "--compressor",
+        default="gzip",
+        choices=("gzip", "zstd", "xz", "lz4", "lzo"),
+    )
     args = parser.parse_args()
 
     archive = args.archive.resolve()
     output = args.output.resolve()
     expected = args.expected_sha256.lower()
+
     actual = sha256_file(archive)
     if actual != expected:
         raise SystemExit(f"source SHA-256 mismatch: {actual} != {expected}")
@@ -62,22 +69,24 @@ def main() -> int:
             root.mkdir(parents=True)
 
             if args.mode == "qemu32":
-            stage = tmpdir / "qemu-stage"
-            stage.mkdir()
-            run(["tar", "--zstd", "-xf", str(archive), "-C", str(stage)])
-            runtime = stage / "runtime"
-            for name in (
-                "qemu-i386-static",
-                "qemu-wine32-bin",
-                "wine-11.18-staging-x86-qemu",
-                "wine32-qemu-rootfs",
-            ):
-                source = runtime / name
-                if not source.exists():
-                    raise SystemExit(f"qemu32 archive missing required path: {source}")
-                destination = root / "runtime" / name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(source), str(destination))
+                stage = tmpdir / "qemu-stage"
+                stage.mkdir()
+                run(["tar", "--zstd", "-xf", str(archive), "-C", str(stage)])
+                runtime = stage / "runtime"
+                for name in (
+                    "qemu-i386-static",
+                    "qemu-wine32-bin",
+                    "wine-11.18-staging-x86-qemu",
+                    "wine32-qemu-rootfs",
+                ):
+                    source = runtime / name
+                    if not source.exists():
+                        raise SystemExit(
+                            f"qemu32 archive missing required path: {source}"
+                        )
+                    destination = root / "runtime" / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(source), str(destination))
             else:
                 target = root / "runtime" / "wine32-qemu-rootfs"
                 target.mkdir(parents=True, exist_ok=True)
@@ -89,7 +98,9 @@ def main() -> int:
                     "usr/lib/i386-linux-gnu/dri/swrast_dri.so",
                 ):
                     if not (target / required).exists():
-                        raise SystemExit(f"graphics overlay missing required path: {required}")
+                        raise SystemExit(
+                            f"graphics overlay missing required path: {required}"
+                        )
 
             run([
                 mksquashfs,
