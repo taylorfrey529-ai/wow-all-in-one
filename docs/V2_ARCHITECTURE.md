@@ -35,6 +35,8 @@ Three immutable SquashFS layers are sealed independently:
 
 Every image receives its own image SHA-256 in local `config/authority.json`.
 
+Each layer also has a workbench-local provenance record. The builder records the already-trusted source SHA-256, the resulting SquashFS SHA-256, source/image byte counts, layer kind, and source name. Chromie# requires provenance to agree with both configured source authority and the image being sealed. This is a local chain-of-custody record, not a remote signature.
+
 ### 3. Layer precedence
 
 Each image is mounted read-only. OverlayFS presents:
@@ -81,7 +83,7 @@ After the images are mounted, Chromie# also seals/validates critical files throu
 - build-12340 `Wow.exe`,
 - Workbench `server.sh`.
 
-This catches an upper-layer override of a critical executable even when the immutable image hashes still pass.
+This catches an upper-layer override of a critical executable even when the immutable image hashes still pass. The filesystem-image policy additionally refuses to mount when the persistent upper layer already contains declared immutable executable or graphics-library paths.
 
 ## Image construction
 
@@ -103,7 +105,7 @@ No second 25 GB TAR is created.
 
 `scripts/build_overlay_image.py` verifies each source archive SHA-256 before extraction into a temporary staging directory. Only the approved qemu32 promotion paths are copied into the qemu32 image. The graphics archive is rooted underneath `runtime/wine32-qemu-rootfs`.
 
-Partial images are never promoted.
+Partial images are never promoted. Image, checksum sidecar, and provenance record are prepared before promotion; a failed promotion rolls back newly promoted artifacts. Source archive parts are preserved by default and optional cleanup happens only after full source and image verification.
 
 ## Mount state machine
 
@@ -115,10 +117,14 @@ canonical root
   -> base SquashFS mounted read-only
   -> qemu32 SquashFS mounted read-only
   -> graphics SquashFS mounted read-only
+  -> each SquashFS mount proves its configured image backing file
   -> persistent OverlayFS mounted graphics:qemu32:base
+  -> exact lowerdir/upperdir/workdir topology verified
+  -> immutable upper-layer shadow check passes
   -> critical merged files match authority
   -> server preflight
-  -> 3306 + 3724 + 8085 ready
+  -> 3306 + 3724 + 8085 live
+  -> Workbench server.sh status reports mysql/authserver/worldserver managed + ready
   -> qemu32 Wine 11.18 + graphics surface verified
   -> Wow.exe build 12340 / 3.3.5 verified
   -> authenticated X11 selected
@@ -150,3 +156,12 @@ V2 filesystem-image mode does not:
 - create a substitute X server,
 - launch Wow.exe outside Chromie#,
 - treat historical proof as current mount/process proof.
+
+
+## Unmount discipline
+
+Filesystem images are not detached merely because an operator requests unmount. Chromie# first checks the realm listeners and the WoW process set. If any required realm listener or WoW process is live, unmount fails with `RUNTIME_IMAGE_BUSY`. The realm/client must be stopped through their normal control paths first.
+
+## Trust boundary
+
+The source archive SHA-256 values are the external authorities inherited from prior validated builds. Image provenance is generated locally by the approved builder and checked on every seal/verify path. It protects against accidental substitution and untracked image drift within the workbench; it is not a cryptographic signature from an external signer.
