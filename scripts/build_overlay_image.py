@@ -50,13 +50,18 @@ def main() -> int:
 
     output.parent.mkdir(parents=True, exist_ok=True)
     temp_output = output.with_name(f".{output.name}.building-{os.getpid()}")
+    try:
+        temp_output.unlink()
+    except FileNotFoundError:
+        pass
 
-    with tempfile.TemporaryDirectory(prefix="chromie-image-") as tmp:
-        tmpdir = Path(tmp)
-        root = tmpdir / "image-root" / "wow-private-server"
-        root.mkdir(parents=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="chromie-image-") as tmp:
+            tmpdir = Path(tmp)
+            root = tmpdir / "image-root" / "wow-private-server"
+            root.mkdir(parents=True)
 
-        if args.mode == "qemu32":
+            if args.mode == "qemu32":
             stage = tmpdir / "qemu-stage"
             stage.mkdir()
             run(["tar", "--zstd", "-xf", str(archive), "-C", str(stage)])
@@ -73,41 +78,47 @@ def main() -> int:
                 destination = root / "runtime" / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(source), str(destination))
-        else:
-            target = root / "runtime" / "wine32-qemu-rootfs"
-            target.mkdir(parents=True, exist_ok=True)
-            run(["tar", "--zstd", "-xf", str(archive), "-C", str(target)])
-            for required in (
-                "usr/lib/i386-linux-gnu/libGL.so.1",
-                "usr/lib/i386-linux-gnu/libGLX.so.0",
-                "usr/lib/i386-linux-gnu/libEGL.so.1",
-                "usr/lib/i386-linux-gnu/dri/swrast_dri.so",
-            ):
-                if not (target / required).exists():
-                    raise SystemExit(f"graphics overlay missing required path: {required}")
+            else:
+                target = root / "runtime" / "wine32-qemu-rootfs"
+                target.mkdir(parents=True, exist_ok=True)
+                run(["tar", "--zstd", "-xf", str(archive), "-C", str(target)])
+                for required in (
+                    "usr/lib/i386-linux-gnu/libGL.so.1",
+                    "usr/lib/i386-linux-gnu/libGLX.so.0",
+                    "usr/lib/i386-linux-gnu/libEGL.so.1",
+                    "usr/lib/i386-linux-gnu/dri/swrast_dri.so",
+                ):
+                    if not (target / required).exists():
+                        raise SystemExit(f"graphics overlay missing required path: {required}")
 
-        run([
-            mksquashfs,
-            str(tmpdir / "image-root"),
-            str(temp_output),
-            "-comp",
-            args.compressor,
-            "-b",
-            "1M",
-            "-no-progress",
-        ])
+            run([
+                mksquashfs,
+                str(tmpdir / "image-root"),
+                str(temp_output),
+                "-comp",
+                args.compressor,
+                "-b",
+                "1M",
+                "-no-progress",
+            ])
 
-    digest = sha256_file(temp_output)
-    os.replace(temp_output, output)
-    output.with_suffix(output.suffix + ".sha256").write_text(
-        f"{digest}  {output.name}\n",
-        encoding="utf-8",
-    )
-    print(f"source_sha256={actual}")
-    print(f"image_sha256={digest}")
-    print(f"image_bytes={output.stat().st_size}")
-    print(f"output={output}")
-    return 0
+        digest = sha256_file(temp_output)
+        os.replace(temp_output, output)
+        output.with_suffix(output.suffix + ".sha256").write_text(
+            f"{digest}  {output.name}\n",
+            encoding="utf-8",
+        )
+        print(f"source_sha256={actual}")
+        print(f"image_sha256={digest}")
+        print(f"image_bytes={output.stat().st_size}")
+        print(f"output={output}")
+        return 0
+    except BaseException:
+        try:
+            temp_output.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
 
 if __name__ == "__main__":
