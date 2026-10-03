@@ -139,8 +139,6 @@ def main() -> int:
             path = wait_for_part(args.parts_dir, part, args.wait_seconds)
             total += copy_verified_part(path, part, proc.stdin, whole)
             print(f"part={int(part['index']):03d} verified bytes={total}", flush=True)
-            if args.consume_parts:
-                path.unlink()
         proc.stdin.close()
         rc = proc.wait()
         if rc != 0:
@@ -166,6 +164,13 @@ def main() -> int:
         digest = image_sha.hexdigest()
         sidecar = output.with_suffix(output.suffix + ".sha256")
         sidecar.write_text(f"{digest}  {output.name}\n", encoding="utf-8")
+
+        if args.consume_parts:
+            for part in parts:
+                path = find_part(args.parts_dir, str(part["name"]))
+                if path is not None:
+                    path.unlink()
+            print("source_parts_consumed=after_full_verification")
 
         print(f"logical_sha256={actual_sha}")
         print(f"image_sha256={digest}")
