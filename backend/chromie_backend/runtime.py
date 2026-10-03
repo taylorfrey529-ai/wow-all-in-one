@@ -39,7 +39,7 @@ class Runtime:
                 "RUNTIME_IMAGE_BUSY",
                 "refusing to unmount the filesystem-image runtime while realm listeners or WoW processes are live",
                 {
-                    "realm": {"readiness": readiness, "managed": managed},
+                    "realm": readiness,
                     "client": client,
                 },
             )
@@ -79,7 +79,7 @@ class Runtime:
             "chromie": "ready",
             "canonical_root": str(self.config.root),
             "runtime_image": image,
-            "realm": readiness,
+            "realm": {"readiness": readiness, "managed": managed},
             "display": display,
             "client": client,
             "state": state,
